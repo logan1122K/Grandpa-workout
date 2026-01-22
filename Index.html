@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Workout Tracker</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial; margin: 16px; max-width: 760px; }
+    h1 { font-size: 22px; margin: 8px 0 16px; }
+    label { display:block; margin: 10px 0 6px; font-weight: 600; }
+    input, select, button { font-size: 18px; padding: 10px; width: 100%; box-sizing: border-box; }
+    .row { display:grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    button { margin-top: 14px; font-weight: 700; }
+    .card { border: 1px solid #ddd; border-radius: 12px; padding: 12px; margin: 14px 0; }
+    table { width:100%; border-collapse: collapse; }
+    th, td { text-align:left; padding: 8px; border-bottom: 1px solid #eee; font-size: 16px; }
+    .small { color:#555; font-size: 14px; }
+    .danger { background:#fff3f3; border:1px solid #f2c5c5; }
+    .actions { display:flex; gap:10px; }
+    .actions button { width:auto; flex:1; }
+  </style>
+</head>
+<body>
+  <h1>Workout Tracker</h1>
+
+  <div class="card">
+    <div class="row">
+      <div>
+        <label>Date</label>
+        <input id="date" type="date" />
+      </div>
+      <div>
+        <label>Workout Type</label>
+        <select id="type">
+          <option>Strength</option>
+          <option>Walk</option>
+          <option>Bike</option>
+          <option>PT</option>
+          <option>Other</option>
+        </select>
+      </div>
+    </div>
+
+    <label>Exercise</label>
+    <input id="exercise" placeholder="e.g., Bench Press" />
+
+    <div class="row">
+      <div>
+        <label>Sets</label>
+        <input id="sets" type="number" min="0" step="1" placeholder="3" />
+      </div>
+      <div>
+        <label>Reps</label>
+        <input id="reps" type="number" min="0" step="1" placeholder="8" />
+      </div>
+    </div>
+
+    <label>Weight (lbs) — leave blank for cardio</label>
+    <input id="weight" type="number" min="0" step="0.5" placeholder="135" />
+
+    <label>Time (minutes) — optional</label>
+    <input id="time" type="number" min="0" step="1" placeholder="30" />
+
+    <label>Notes (optional)</label>
+    <input id="notes" placeholder="How it felt, pain, etc." />
+
+    <button id="saveBtn">Save Workout</button>
+
+    <div class="actions">
+      <button id="exportBtn" type="button">Export CSV</button>
+      <button id="clearBtn" type="button" class="danger">Clear All Data</button>
+    </div>
+    <div class="small">Tip: add this page to the phone Home Screen and it behaves like an app.</div>
+  </div>
+
+  <div class="card">
+    <h2 style="margin:0 0 10px; font-size:18px;">Progress by Exercise</h2>
+    <div id="progress"></div>
+  </div>
+
+  <div class="card">
+    <h2 style="margin:0 0 10px; font-size:18px;">Recent Log</h2>
+    <div id="log"></div>
+  </div>
+
+<script>
+  const KEY = "grandpa_workouts_v1";
+
+  function todayISO() {
+    const d = new Date();
+    const off = d.getTimezoneOffset();
+    d.setMinutes(d.getMinutes() - off);
+    return d.toISOString().slice(0,10);
+  }
+
+  function loadData() {
+    try { return JSON.parse(localStorage.getItem(KEY) || "[]"); }
+    catch { return []; }
+  }
+
+  function saveData(rows) {
+    localStorage.setItem(KEY, JSON.stringify(rows));
+  }
+
+  function toNumberOrNull(v) {
+    if (v === "" || v === null || v === undefined) return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function calc1RM(weight, reps) {
+    // Epley estimate: 1RM = w * (1 + reps/30)
+    if (!weight || !reps) return null;
+    return weight * (1 + reps/30);
+  }
+
+  function groupByExercise(rows) {
+    const map = new Map();
+    for (const r of rows) {
+      const ex = (r.exercise || "Unknown").trim();
+      if (!map.has(ex)) map.set(ex, []);
+      map.get(ex).push(r);
+    }
+    return map;
+  }
+
+  function percentChange(first, last) {
+    if (first === 0 || first === null || last === null) return null;
+    return ((last - first) / first) * 100;
+  }
+
+  function render() {
+    const rows = loadData().sort((a,b) => (a.date < b.date ? 1 : -1));
+    const byEx = groupByExercise(rows);
+
+    // Progress
+    const progDiv = document.getElementById("progress");
+    if (rows.length === 0) {
+      progDiv.innerHTML = "<div class='small'>No workouts yet. Add the first one above.</div>";
+    } else {
+      let html = "<table><thead><tr><th>Exercise</th><th>First</th><th>Last</th><th>Best</th><th>Change</th></tr></thead><tbody>";
+      for (const [ex, list] of byEx.entries()) {
+        // Consider only entries that have a weight (strength moves)
+        const withWeight = list.filter(x => x.weight != null).sort((a,b) => (a.date > b.date ? 1 : -1));
+        if (withWeight.length === 0) continue;
+
+        const first = withWeight[0];
+        const last  = withWeight[withWeight.length - 1];
+        const best  = withWeight.reduce((m,x) => Math.max(m, x.weight ?? 0), 0);
+
+        const ch = percentChange(first.weight, last.weight);
+        const chTxt = (ch == null) ? "—" : (ch >= 0 ? `+${ch.toFixed(1)}%` : `${ch.toFixed(1)}%`);
+
+        html += `<tr>
+          <td>${escapeHtml(ex)}</td>
+          <td>${fmtWL(first)}</td>
+          <td>${fmtWL(last)}</td>
+          <td>${best} lb</td>
+          <td>${chTxt}</td>
+        </tr>`;
+      }
+      html += "</tbody></table>";
+      html += "<div class='small' style='margin-top:8px;'>Strength progress uses Weight. (Cardio entries still appear in the log.)</div>";
+      progDiv.innerHTML = html;
+    }
+
+    // Log
+    const logDiv = document.getElementById("log");
+    const top = rows.slice(0, 12);
+    if (top.length === 0) {
+      logDiv.innerHTML = "<div class='small'>No log entries yet.</div>";
+    } else {
+      let html = "<table><thead><tr><th>Date</th><th>Exercise</th><th>Details</th></tr></thead><tbody>";
+      for (const r of top) {
+        const details = [];
+        if (r.sets != null) details.push(`${r.sets} sets`);
+        if (r.reps != null) details.push(`${r.reps} reps`);
+        if (r.weight != null) details.push(`${r.weight} lb`);
+        if (r.time != null) details.push(`${r.time} min`);
+        if (r.type) details.push(r.type);
+        html += `<tr>
+          <td>${escapeHtml(r.date || "")}</td>
+          <td>${escapeHtml(r.exercise || "")}</td>
+          <td>${escapeHtml(details.join(" • "))}${r.notes ? `<div class="small">${escapeHtml(r.notes)}</div>` : ""}</td>
+        </tr>`;
+      }
+      html += "</tbody></table>";
+      logDiv.innerHTML = html;
+    }
+  }
+
+  function fmtWL(r) {
+    const parts = [];
+    if (r.weight != null) parts.push(`${r.weight} lb`);
+    if (r.reps != null) parts.push(`${r.reps} reps`);
+    return parts.length ? parts.join(" @ ") : "—";
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
+  function download(filename, text) {
+    const a = document.createElement("a");
+    a.setAttribute("href", "data:text/plain;charset=utf-8," + encodeURIComponent(text));
+    a.setAttribute("download", filename);
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
+
+  // Setup defaults
+  document.getElementById("date").value = todayISO();
+
+  document.getElementById("saveBtn").addEventListener("click", () => {
+    const row = {
+      date: document.getElementById("date").value || todayISO(),
+      type: document.getElementById("type").value,
+      exercise: document.getElementById("exercise").value.trim(),
+      sets: toNumberOrNull(document.getElementById("sets").value),
+      reps: toNumberOrNull(document.getElementById("reps").value),
+      weight: toNumberOrNull(document.getElementById("weight").value),
+      time: toNumberOrNull(document.getElementById("time").value),
+      notes: document.getElementById("notes").value.trim()
+    };
+
+    if (!row.exercise) {
+      alert("Please enter an exercise name.");
+      return;
+    }
+
+    const rows = loadData();
+    rows.push(row);
+    saveData(rows);
+
+    // Clear some fields for quick entry
+    document.getElementById("exercise").value = "";
+    document.getElementById("sets").value = "";
+    document.getElementById("reps").value = "";
+    document.getElementById("weight").value = "";
+    document.getElementById("time").value = "";
+    document.getElementById("notes").value = "";
+
+    render();
+  });
+
+  document.getElementById("exportBtn").addEventListener("click", () => {
+    const rows = loadData().sort((a,b) => (a.date > b.date ? 1 : -1));
+    const header = ["date","type","exercise","sets","reps","weight","time","notes"];
+    const lines = [header.join(",")];
+    for (const r of rows) {
+      const line = header.map(k => {
+        const v = (r[k] == null) ? "" : String(r[k]).replaceAll('"','""');
+        return `"${v}"`;
+      }).join(",");
+      lines.push(line);
+    }
+    download("workout_log.csv", lines.join("\n"));
+  });
+
+  document.getElementById("clearBtn").addEventListener("click", () => {
+    if (confirm("Clear all saved workouts on this device?")) {
+      localStorage.removeItem(KEY);
+      render();
+    }
+  });
+
+  render();
+</script>
+</body>
+</html>
